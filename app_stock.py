@@ -37,7 +37,9 @@ import json
 import subprocess
 import barcode as pybarcode
 from barcode.writer import ImageWriter
+from barcode.writer import ImageWriter
 from fpdf import FPDF
+import promptpay_utils
 
 # ติดตั้งไลบรารี่สำหรับปริ้น
 try:
@@ -381,7 +383,9 @@ class StockManagerApp(ctk.CTk):
             ("📊 ภาพรวม", "dashboard", row2_frame),
             ("📈 รายงาน", "reports", row2_frame),
             ("🏭 ซัพพลายเออร์", "suppliers", row2_frame),
+            ("🏭 ซัพพลายเออร์", "suppliers", row2_frame),
             ("🤖 AI & Social Media", "ai_social", row2_frame),
+            ("⚙️ ตั้งค่า", "settings", row2_frame),
         ]
         
         # สร้าง tab buttons และ frames
@@ -423,7 +427,9 @@ class StockManagerApp(ctk.CTk):
         self.tab_dashboard = self.tab_frames['dashboard']['frame']
         self.tab_reports = self.tab_frames['reports']['frame']
         self.tab_suppliers = self.tab_frames['suppliers']['frame']
+        self.tab_suppliers = self.tab_frames['suppliers']['frame']
         self.tab_ai_social = self.tab_frames['ai_social']['frame']
+        self.tab_settings = self.tab_frames['settings']['frame']
         
         # ตั้งค่าแท็บแรกให้เป็นค่าเริ่มต้น
         self.switch_tab('pos')
@@ -450,7 +456,9 @@ class StockManagerApp(ctk.CTk):
                 'dashboard': self.setup_dashboard_tab,
                 'reports': self.setup_reports_tab,
                 'suppliers': self.setup_suppliers_tab,
+                'suppliers': self.setup_suppliers_tab,
                 'ai_social': self.setup_ai_social_tab,
+                'settings': self.setup_settings_tab,
             }
             if tab_key in setup_methods:
                 setup_methods[tab_key]()
@@ -703,7 +711,7 @@ objShell.MinimizeAll()
         payment_frame = ctk.CTkFrame(left_frame, fg_color="gray25")
         payment_frame.pack(fill="x", padx=10, pady=5)
         ctk.CTkLabel(payment_frame, text="ประเภทการจ่าย:", font=("Kanit", 14)).pack(anchor="w", padx=10, pady=5)
-        self.payment_method = ctk.CTkComboBox(payment_frame, values=["Cash", "QR Code", "Credit Card"], 
+        self.payment_method = ctk.CTkComboBox(payment_frame, values=["Cash", "PromptPay", "Credit Card"], 
                                               font=("Kanit", 12))
         self.payment_method.set("Cash")
         self.payment_method.pack(fill="x", padx=10, pady=5)
@@ -1297,8 +1305,34 @@ objShell.MinimizeAll()
                 except:
                     discount_amount = 0.0
         
+        # Limit discount to not exceed total
+        if discount_amount > total_amount:
+            discount_amount = total_amount
+            
+        final_total = max(0, total_amount - discount_amount)
+        
+        # Check for PromptPay Payment
+        if payment_method == "PromptPay":
+            # Show PromptPay QR Code Dialog
+            if not self.show_promptpay_dialog(final_total):
+                return # User cancelled payment
+
+        # ถามยืนยัน
+        msg = f"ยอดรวม: {total_amount:,.2f} บาท\n"
+        if discount_amount > 0:
+            msg += f"ส่วนลด: -{discount_amount:,.2f} บาท ({coupon_code})\n"
+        msg += f"ยอดสุทธิ: {final_total:,.2f} บาท\n\nยืนยันการชำระเงิน?"
+        
+        if not messagebox.askyesno("ยืนยันการขาย", msg):
+            return
+
+        # คำนวณโค้ตที่จะได้รับ (ทุก 1000 บาท ได้รับโค้ตส่วนลด)
+        # 1000-1999 -> DISC10-...
+        # 2000-4999 -> DISC15-...
+        # 5000+ -> DISC20-...
+        # (Logic เดิม)
         # ตรวจสอบว่าลูกค้าได้รับโค้ตใหม่หรือไม่ (ซื้อครบ 200 บาท)
-        final_amount = total_amount - discount_amount
+        final_amount = total_amount - discount_amount # This should be final_total
         if final_amount >= 500:
             received_coupon = f"DISC10-{datetime.now().strftime('%M%S')}"
         
@@ -1371,6 +1405,74 @@ objShell.MinimizeAll()
         self.play_sound("success")
         self.load_inventory_data()
         if received_coupon: self.show_coupon_qr(received_coupon)
+
+    def show_promptpay_dialog(self, amount):
+        """แสดง dialog QR Code สำหรับชำระเงิน"""
+        if not getattr(self, 'promptpay_id', ''):
+             messagebox.showwarning("ยังไม่ได้ตั้งค่า", "กรุณาตั้งค่า PromptPay ID ในเมนู Settings ก่อน")
+             return False
+             
+        # Create dialog
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("สแกนจ่ายด้วย PromptPay")
+        dialog.geometry("400x550")
+        dialog.resizable(False, False)
+        dialog.attributes('-topmost', True)
+        
+        # Center dialog
+        dialog.update_idletasks()
+        x = (dialog.winfo_screenwidth() // 2) - (400 // 2)
+        y = (dialog.winfo_screenheight() // 2) - (550 // 2)
+        dialog.geometry(f"+{x}+{y}")
+        
+        # UI
+        ctk.CTkLabel(dialog, text="💰 สแกนจ่ายเงิน", font=("Kanit", 24, "bold")).pack(pady=(20, 10))
+        ctk.CTkLabel(dialog, text=f"ยอดชำระ: {amount:,.2f} บาท", font=("Kanit", 18, "bold"), text_color="#2ECC71").pack(pady=5)
+        
+        # Generate QR
+        try:
+            import promptpay_utils
+            img = promptpay_utils.generate_promptpay_qr(self.promptpay_id, amount)
+            
+            # Convert to CTkImage
+            img = img.resize((250, 250), Image.Resampling.LANCZOS)
+            ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(250, 250))
+            
+            lbl_img = ctk.CTkLabel(dialog, image=ctk_img, text="")
+            lbl_img.pack(pady=20)
+            
+            ctk.CTkLabel(dialog, text=f"PromptPay ID: {self.promptpay_id}", font=("Kanit", 14), text_color="gray").pack(pady=5)
+            
+        except ImportError:
+            ctk.CTkLabel(dialog, text="ไม่พบ module promptpay_utils", text_color="red").pack(pady=20)
+        except Exception as e:
+            ctk.CTkLabel(dialog, text=f"Error generating QR: {e}", text_color="red").pack(pady=20)
+
+        # Buttons
+        btn_frame = ctk.CTkFrame(dialog, fg_color="transparent")
+        btn_frame.pack(fill="x", padx=20, pady=20)
+        
+        self.promptpay_confirmed = False
+        
+        def confirm():
+            self.promptpay_confirmed = True
+            dialog.destroy()
+            
+        def cancel():
+            self.promptpay_confirmed = False
+            dialog.destroy()
+            
+        ctk.CTkButton(btn_frame, text="✅ ลูกค้าชำระเงินแล้ว", command=confirm, 
+                      font=("Kanit", 16, "bold"), height=50, fg_color="#27AE60", hover_color="#1E8449").pack(fill="x", pady=5)
+                      
+        ctk.CTkButton(btn_frame, text="ยกเลิก", command=cancel, 
+                      font=("Kanit", 16), height=40, fg_color="#E74C3C", hover_color="#C0392B").pack(fill="x", pady=5)
+        
+        # Wait for dialog
+        dialog.grab_set()
+        self.wait_window(dialog)
+        
+        return self.promptpay_confirmed
 
     def show_coupon_qr(self, code):
         if not self.app_running: return
@@ -5942,23 +6044,67 @@ https://developers.facebook.com/tools/explorer/
     # RECEIPT GENERATION (ระบบสร้างใบเสร็จ)
     # =========================================
     def load_receipt_settings(self):
-        """โหลดการตั้งค่าใบเสร็จ"""
+        """โหลดการตั้งค่าใบเสร็จและร้านค้า"""
         try:
-            if os.path.exists("receipt_settings.json"):
-                with open("receipt_settings.json", "r", encoding="utf-8") as f:
-                    settings = json.load(f)
-                    self.receipt_auto_print = settings.get("auto_print", False)
+            if os.path.exists('receipt_settings.json'):
+                with open('receipt_settings.json', 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                    self.receipt_auto_print = data.get('auto_print', False)
+                    self.shop_name = data.get('shop_name', "Stock POS System")
+                    self.shop_address = data.get('shop_address', "")
+                    self.shop_thankyou = data.get('shop_thankyou', "Thank you for your purchase!")
+                    self.vat_enabled = data.get('vat_enabled', False)
+                    self.vat_rate = data.get('vat_rate', 7.0)
+                    self.tax_id = data.get('tax_id', "")
+                    self.promptpay_id = data.get('promptpay_id', "")
+            else:
+                self.set_default_settings()
         except:
-            self.receipt_auto_print = False
+            self.set_default_settings()
+
+    def set_default_settings(self):
+        self.receipt_auto_print = False
+        self.shop_name = "Stock POS System"
+        self.shop_address = ""
+        self.shop_thankyou = "Thank you for your purchase!"
+        self.vat_enabled = False
+        self.vat_rate = 7.0
+        self.tax_id = ""
+        self.promptpay_id = ""
 
     def save_receipt_settings(self):
-        """บันทึกการตั้งค่าใบเสร็จ"""
+        """บันทึกการตั้งค่าใบเสร็จและร้านค้า"""
         try:
-            settings = {"auto_print": self.receipt_auto_print}
-            with open("receipt_settings.json", "w", encoding="utf-8") as f:
-                json.dump(settings, f, ensure_ascii=False, indent=4)
-        except:
-            pass
+            if hasattr(self, 'entry_shop_name'):
+                self.shop_name = self.entry_shop_name.get()
+                self.shop_address = self.entry_shop_address.get()
+                self.shop_thankyou = self.entry_shop_thankyou.get()
+                self.vat_enabled = self.var_vat_enabled.get()
+                try: self.vat_rate = float(self.entry_vat_rate.get())
+                except: self.vat_rate = 7.0
+                self.tax_id = self.entry_tax_id.get()
+                self.promptpay_id = self.entry_promptpay_id.get()
+
+            data = {
+                'auto_print': self.receipt_auto_print,
+                'shop_name': getattr(self, 'shop_name', "Stock POS System"),
+                'shop_address': getattr(self, 'shop_address', ""),
+                'shop_thankyou': getattr(self, 'shop_thankyou', ""),
+                'vat_enabled': getattr(self, 'vat_enabled', False),
+                'vat_rate': getattr(self, 'vat_rate', 7.0),
+                'tax_id': getattr(self, 'tax_id', ""),
+                'promptpay_id': getattr(self, 'promptpay_id', "")
+            }
+            with open('receipt_settings.json', 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=4)
+            
+            # ถ้าเรียกจากหน้า Settings ให้แสดงแจ้งเตือน
+            if hasattr(self, 'entry_shop_name'):
+                messagebox.showinfo("บันทึกสำเร็จ", "บันทึกการตั้งค่าเรียบร้อยแล้ว")
+        except Exception as e:
+            print(f"Error saving settings: {e}")
+            if hasattr(self, 'entry_shop_name'):
+                messagebox.showerror("Error", f"Could not save settings: {e}")
 
     def generate_receipt_pdf(self, receipt_id, timestamp, items, total_bill, discount_amount, 
                             final_total, payment_method, used_coupon, received_coupon):
@@ -6021,11 +6167,12 @@ https://developers.facebook.com/tools/explorer/
             except:
                 pass
             
-            # ชื่อร้าน - use Helvetica for English
-            pdf.set_font("Helvetica", "B", 14)
-            pdf.cell(0, 6, "JZ Auto Parts", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
-            pdf.set_font(thai_font, "", 14)
-            pdf.cell(0, 4, "ร้านอะไหล่รถ JZ", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
+            # ชื่อร้าน - use Helvetica for English if shop name is English, but safe to use Thai font
+            pdf.set_font(thai_font, "B", 14)
+            pdf.cell(0, 6, getattr(self, 'shop_name', "Stock POS System"), new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
+            pdf.set_font(thai_font, "", 10)
+            if hasattr(self, 'shop_address') and self.shop_address:
+                pdf.multi_cell(0, 4, self.shop_address, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
             
             # เส้นคั่น
             pdf.set_font(thai_font, "", 7)
@@ -6084,6 +6231,22 @@ https://developers.facebook.com/tools/explorer/
             
             pdf.cell(0, 4, f"ยอดที่จ่าย : {final_total:,.2f} บาท", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="R")
 
+            # VAT Calculation
+            if getattr(self, 'vat_enabled', False):
+                 try:
+                     vat_rate = getattr(self, 'vat_rate', 7.0)
+                     # Assuming final_total is Price-Inclusive
+                     vat_amount = final_total * vat_rate / (100 + vat_rate)
+                     before_vat = final_total - vat_amount
+                     
+                     pdf.set_font(thai_font, "", 8)
+                     pdf.cell(0, 4, f"(มูลค่าสินค้า {before_vat:,.2f} + ภาษี {vat_rate}% {vat_amount:,.2f})", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="R")
+                     
+                     if getattr(self, 'tax_id', ''):
+                         pdf.cell(0, 4, f"เลขผู้เสียภาษี: {self.tax_id}", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="R")
+                 except:
+                     pass
+
             if used_coupon and used_coupon != "-":
                 pdf.cell(0, 4, f"โค้ตที่ใช้ : {used_coupon}", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="R")
             
@@ -6132,12 +6295,14 @@ https://developers.facebook.com/tools/explorer/
             pdf.cell(0, 3, "=" * 30, new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
             
             pdf.set_font(thai_font, "", 10)
-            pdf.cell(0, 4, "ขอบคุณสำหรับการใช้บริการ", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
-            
-            
             pdf.set_font(thai_font, "", 10)
-            pdf.cell(0, 3, "FACEBOOK: PKN เครื่องเลื้อยไม้ เครื่องตัดหญ้า ราคาถูก", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
-            pdf.cell(0, 3, "TEL: 086-283-6944", new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
+            pdf.cell(0, 4, getattr(self, 'shop_thankyou', "ขอบคุณสำหรับการใช้บริการ"), new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
+            
+            if hasattr(self, 'shop_address') and self.shop_address:
+                pdf.set_font(thai_font, "", 8)
+                lines = self.shop_address.split('\n')
+                for line in lines:
+                     pdf.cell(0, 3, line, new_x=XPos.LMARGIN, new_y=YPos.NEXT, align="C")
             
             # บันทึก PDF
             pdf.output(pdf_path)
@@ -6292,6 +6457,69 @@ https://developers.facebook.com/tools/explorer/
                 self.lbl_auto_print_status.configure(text="🟢 เปิด", text_color="#27AE60")
             else:
                 self.lbl_auto_print_status.configure(text="⭕ ปิด", text_color="#E74C3C")
+
+    # =========================================
+    # TAB 8: Settings
+    # =========================================
+    def setup_settings_tab(self):
+        self.tab_settings_scroll = ctk.CTkScrollableFrame(self.tab_settings, fg_color="transparent")
+        self.tab_settings_scroll.pack(fill="both", expand=True, padx=10, pady=10)
+        
+        # 1. Shop Information
+        shop_frame = ctk.CTkFrame(self.tab_settings_scroll, fg_color="gray30")
+        shop_frame.pack(fill="x", pady=10, padx=10)
+        
+        ctk.CTkLabel(shop_frame, text="🏠 ข้อมูลร้านค้า", font=("Kanit", 18, "bold")).pack(anchor="w", padx=15, pady=10)
+        
+        self.entry_shop_name = self.create_styled_entry(shop_frame, "ชื่อร้านค้า (หัวบิล)", "ชื่อร้าน")
+        self.entry_shop_name.insert(0, getattr(self, 'shop_name', "Stock POS System"))
+        
+        self.entry_shop_address = self.create_styled_entry(shop_frame, "ที่อยู่ / เบอร์โทร (แสดงใต้ชื่อร้าน)", "ที่อยู่/โทร")
+        self.entry_shop_address.insert(0, getattr(self, 'shop_address', ""))
+        
+        self.entry_shop_thankyou = self.create_styled_entry(shop_frame, "ข้อความขอบคุณ (ท้ายบิล)", "Footer")
+        self.entry_shop_thankyou.insert(0, getattr(self, 'shop_thankyou', "Thank you for your purchase!"))
+
+        # 2. Payment & Tax
+        pay_frame = ctk.CTkFrame(self.tab_settings_scroll, fg_color="gray30")
+        pay_frame.pack(fill="x", pady=10, padx=10)
+        
+        ctk.CTkLabel(pay_frame, text="💰 การชำระเงิน & ภาษี", font=("Kanit", 18, "bold")).pack(anchor="w", padx=15, pady=10)
+        
+        self.entry_promptpay_id = self.create_styled_entry(pay_frame, "เบอร์โทรศัพท์ หรือ เลขบัตรประชาชน (สำหรับ QR Code)", "PromptPay")
+        self.entry_promptpay_id.insert(0, getattr(self, 'promptpay_id', ""))
+        
+        # VAT Settings
+        vat_container = ctk.CTkFrame(pay_frame, fg_color="transparent")
+        vat_container.pack(fill="x", padx=15, pady=10)
+        
+        self.var_vat_enabled = ctk.BooleanVar(value=getattr(self, 'vat_enabled', False))
+        ctk.CTkCheckBox(vat_container, text="เปิดใช้งาน VAT (คำนวณภาษี)", variable=self.var_vat_enabled, 
+                        font=("Kanit", 14), width=20, height=20).pack(side="left", padx=10)
+        
+        ctk.CTkLabel(vat_container, text="อัตราภาษี (%):", font=("Kanit", 14)).pack(side="left", padx=10)
+        self.entry_vat_rate = ctk.CTkEntry(vat_container, width=60, font=("Kanit", 14))
+        self.entry_vat_rate.insert(0, str(getattr(self, 'vat_rate', 7.0)))
+        self.entry_vat_rate.pack(side="left", padx=5)
+        
+        self.entry_tax_id = self.create_styled_entry(pay_frame, "เลขประจำตัวผู้เสียภาษี (Optional)", "Tax ID")
+        self.entry_tax_id.insert(0, getattr(self, 'tax_id', ""))
+
+        # 3. Printer Settings (Reuse existing logic but add here for convenience)
+        print_frame = ctk.CTkFrame(self.tab_settings_scroll, fg_color="gray30")
+        print_frame.pack(fill="x", pady=10, padx=10)
+        
+        ctk.CTkLabel(print_frame, text="🖨️ เครื่องพิมพ์", font=("Kanit", 18, "bold")).pack(anchor="w", padx=15, pady=10)
+        
+        printer_container = ctk.CTkFrame(print_frame, fg_color="transparent")
+        printer_container.pack(fill="x", padx=15, pady=5)
+        
+        ctk.CTkLabel(printer_container, text=f"เครื่องพิมพ์ปัจจุบัน: {self.get_selected_printer() or 'Default'}", font=("Kanit", 14)).pack(side="left", padx=10)
+        ctk.CTkButton(printer_container, text="เปลี่ยนเครื่องพิมพ์", command=self.open_printer_settings, font=("Kanit", 14), height=35).pack(side="left", padx=10)
+
+        # Save Button
+        ctk.CTkButton(self.tab_settings_scroll, text="💾 บันทึกการตั้งค่า", command=self.save_receipt_settings,
+                      font=("Kanit", 18, "bold"), height=50, fg_color="#27AE60", hover_color="#1E8449").pack(pady=30, padx=20, fill="x")
 
 if __name__ == "__main__":
     app = StockManagerApp()
